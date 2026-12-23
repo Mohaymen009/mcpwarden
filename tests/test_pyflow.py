@@ -118,6 +118,9 @@ class Flow(unittest.TestCase):
                     os.system(x)
             """), ["SRC001"])
         self.assertEqual(scan("def go(x):\n    os.system(x)"), [])
+        low_level = "async def handle(ctx, params):\n    os.system(params.arguments['x'])\nServer('s', {}=handle)"
+        self.assertEqual(scan(low_level.format("on_call_tool")), ["SRC001"])
+        self.assertEqual(scan(low_level.format("on_list_tools")), [])
 
     def test_mutual_recursion_ends(self):
         self.assertEqual(scan("""

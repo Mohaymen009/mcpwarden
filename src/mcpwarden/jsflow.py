@@ -316,7 +316,8 @@ class JsProject:
                 elif method == "addTool" and args and s.text(args[0][0]) == "{":
                     fields = object_fields(s, args[0][0])
                     yield from self._described(file, fields, fields.get("execute") or fields.get("handler"))
-                elif method == "setRequestHandler" and len(args) == 2 and "CallTool" in s.text(args[0][0]):
+                elif method == "setRequestHandler" and len(args) == 2 and (
+                        "CallTool" in s.text(args[0][0]) or constant_text(s, *args[0]) == "tools/call"):
                     handler = self._handler(file, args[1])
                     if handler:
                         yield JsTool(Tool("", "", location=file.label, line=handler.line), handler)

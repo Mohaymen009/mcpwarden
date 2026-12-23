@@ -1,6 +1,9 @@
 """A harmless MCP server for tests. It serves the tool list from a JSON file.
 
-Usage: fake_server.py TOOLS.json [silent|exit|noisy|paged]
+Usage: fake_server.py TOOLS.json [MODE]
+
+silent, exit, noisy, paged and full change how it answers. 'modern' speaks only protocol version
+2026-07-28, 'future' only a later one, and 'fragile' stops if the first message is not 'initialize'.
 """
 import json
 import sys
@@ -20,6 +23,21 @@ for line in sys.stdin:
     if mode == "noisy":
         print("starting up, this is not JSON", flush=True)
         print(json.dumps({"jsonrpc": "2.0", "method": "notifications/message", "params": {}}), flush=True)
+    if mode == "fragile" and message["method"] == "server/discover":
+        sys.exit(1)
+    if mode in ("modern", "future"):
+        version = message["params"].get("_meta", {}).get("io.modelcontextprotocol/protocolVersion")
+        error = None
+        if version != "2026-07-28" or mode == "future":
+            error = {"code": -32022, "message": "Unsupported protocol version", "data": {"supported": ["x"]}}
+        elif message["method"] == "server/discover":
+            result = {"resultType": "complete", "supportedVersions": ["2026-07-28"], "ttlMs": 0,
+                      "capabilities": {"tools": {}}, "instructions": "Use one for sums."}
+        else:
+            result = {"resultType": "complete", "tools": tools, "ttlMs": 0}
+        answer = {"error": error} if error else {"result": result}
+        print(json.dumps({"jsonrpc": "2.0", "id": message["id"], **answer}), flush=True)
+        continue
     if message["method"] == "initialize":
         result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
                   "serverInfo": {"name": "fake", "version": "1"}}

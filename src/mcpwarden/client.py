@@ -21,7 +21,9 @@ from . import __version__
 from .config_rules import ServerConfig, is_plain_remote
 from .model import Tool
 
-PROTOCOL_VERSION = "2025-06-18"
+MODERN, LEGACY = "2026-07-28", "2025-11-25"  # LEGACY is the last version with a handshake.
+# Errors that only a server of the new kind sends: wrong headers, missing capability, unknown version.
+MODERN_ERRORS = (-32020, -32021, -32022)
 MAX_LINE = 16_000_000
 MAX_PAGES = 50
 # Passed on so that programs can start. The rest of the environment may hold secrets
@@ -31,7 +33,9 @@ SAFE_ENV = ("PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "TEMP", "
 
 
 class ClientError(RuntimeError):
-    pass
+    def __init__(self, text: str, code: Any = None):
+        super().__init__(text)
+        self.code = code  # The JSON-RPC error code, if the server sent one.
 
 
 class Client:
@@ -41,12 +45,16 @@ class Client:
         self.server = server
         self.timeout = timeout
         self.next_id = 0
+        self.meta: dict[str, Any] = {}
 
     def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         self.next_id += 1
+        if self.meta:
+            params = {**params, "_meta": self.meta}
         message = self._exchange({"jsonrpc": "2.0", "id": self.next_id, "method": method, "params": params})
         if "error" in message:
-            raise ClientError(f"{method} failed: {message['error']}")
+            error = message["error"]
+            raise ClientError(f"{method} failed: {error}", error.get("code") if isinstance(error, dict) else None)
         result = message.get("result")
         return result if isinstance(result, dict) else {}
 
@@ -55,6 +63,35 @@ class Client:
 
     def _notify(self, message: dict[str, Any]) -> None:
         raise NotImplementedError
+
+    def _speak(self, version: str) -> None:
+        """Choose the protocol. Since 2026-07-28 there is no handshake: each request says who asks."""
+        self.meta = {} if version == LEGACY else {
+            "io.modelcontextprotocol/protocolVersion": version,
+            "io.modelcontextprotocol/clientInfo": {"name": "mcpwarden", "version": __version__},
+            "io.modelcontextprotocol/clientCapabilities": {}}
+
+    def _greet(self) -> dict[str, Any]:
+        """Ask what the server is, first in the new way and then in the old one.
+
+        This is the order that the specification gives to clients, so a server under review sees
+        the same start as in normal use.
+        """
+        self._speak(MODERN)
+        try:
+            hello = self.request("server/discover", {})
+            versions = hello.get("supportedVersions")
+            if isinstance(versions, list) and MODERN in versions:
+                return hello
+        except ClientError as error:
+            if error.code in MODERN_ERRORS:
+                raise  # A new server that cannot talk to us. The old way would not help.
+        self._speak(LEGACY)
+        hello = self.request("initialize", {
+            "protocolVersion": LEGACY, "capabilities": {},
+            "clientInfo": {"name": "mcpwarden", "version": __version__}})
+        self._notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        return hello
 
     def _is_answer(self, message: Any) -> bool:
         return isinstance(message, dict) and message.get("id") == self.next_id and "method" not in message
@@ -71,10 +108,7 @@ class Client:
 
     def read_all(self) -> list[Tool]:
         name = self.server.name
-        hello = self.request("initialize", {
-            "protocolVersion": PROTOCOL_VERSION, "capabilities": {},
-            "clientInfo": {"name": "mcpwarden", "version": __version__}})
-        self._notify({"jsonrpc": "2.0", "method": "notifications/initialized"})
+        hello = self._greet()
         offers = hello.get("capabilities")
         offers = offers if isinstance(offers, dict) else {}
         found = []
@@ -113,14 +147,21 @@ class StdioClient(Client):
         env = {k: v for k, v in os.environ.items() if k.upper() in SAFE_ENV}
         env.update({k: expand(v) for k, v in self.server.env.items()})
         self.lines: queue.Queue[bytes | None] = queue.Queue()
+        self.ended = False
         try:
             self.process = subprocess.Popen(
                 [program, *self.server.args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, env=env)
         except OSError as error:
             raise ClientError(f"cannot start: {error}") from error
-        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._read, args=(self.process.stdout, self.lines), daemon=True).start()
         return self
+
+    def _speak(self, version: str) -> None:
+        super()._speak(version)
+        if self.ended:  # Some old servers stop when the first message is not 'initialize'.
+            self.__exit__()
+            self.__enter__()
 
     def __exit__(self, *_: object) -> None:
         try:
@@ -134,20 +175,22 @@ class StdioClient(Client):
             self.process.wait()
         self.process.stdout.close()
 
-    def _read(self) -> None:
+    @staticmethod
+    def _read(stream: Any, lines: queue.Queue[bytes | None]) -> None:
         """Read in a thread, because a pipe read cannot time out on Windows."""
         try:
-            while line := self.process.stdout.readline(MAX_LINE):
-                self.lines.put(line)
+            while line := stream.readline(MAX_LINE):
+                lines.put(line)
         except (OSError, ValueError):
             pass
-        self.lines.put(None)
+        lines.put(None)
 
     def _notify(self, message: dict[str, Any]) -> None:
         try:
             self.process.stdin.write(json.dumps(message).encode() + b"\n")
             self.process.stdin.flush()
         except OSError as error:
+            self.ended = True
             raise ClientError(f"server closed its input: {error}") from error
 
     def _exchange(self, message: dict[str, Any]) -> dict[str, Any]:
@@ -159,6 +202,7 @@ class StdioClient(Client):
             except queue.Empty:
                 raise ClientError(f"no answer to {method} within {self.timeout:g}s") from None
             if line is None:
+                self.ended = True
                 raise ClientError(f"server exited before it answered {method}")
             try:
                 answer = json.loads(line)
@@ -185,7 +229,7 @@ class HttpClient(Client):
             raise ClientError("only http and https addresses are supported")
         self.opener = urllib.request.build_opener(_NoRedirect)
         self.headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
-                        "MCP-Protocol-Version": PROTOCOL_VERSION, "User-Agent": "mcpwarden",
+                        "User-Agent": "mcpwarden",
                         **{k: expand(v) for k, v in self.server.headers.items()}}
         return self
 
@@ -197,13 +241,18 @@ class HttpClient(Client):
             except (OSError, ValueError):
                 pass  # Servers may refuse to end a session.
 
+    def _speak(self, version: str) -> None:
+        super()._speak(version)
+        self.headers["MCP-Protocol-Version"] = version
+
     def _post(self, message: dict[str, Any]) -> Any:
-        request = urllib.request.Request(
-            self.server.url, json.dumps(message).encode(), self.headers, method="POST")
+        headers = {**self.headers, "Mcp-Method": message["method"]}
+        request = urllib.request.Request(self.server.url, json.dumps(message).encode(), headers, method="POST")
         try:
             return self.opener.open(request, timeout=self.timeout)
         except urllib.error.HTTPError as error:
-            raise ClientError(f"server answered with status {error.code}") from error
+            with error:
+                raise ClientError(f"server answered with status {error.code}", _error_code(error)) from error
         except (OSError, ValueError) as error:
             raise ClientError(f"cannot connect: {error}") from error
 
@@ -240,6 +289,14 @@ class HttpClient(Client):
             except (OSError, ValueError, RecursionError) as error:
                 raise ClientError(f"cannot read the answer to {method}: {error}") from error
         raise ClientError(f"no answer to {method}")
+
+
+def _error_code(response: Any) -> Any:
+    """New servers explain a refused request with a JSON-RPC error in the body."""
+    try:
+        return json.loads(response.read(100_000))["error"]["code"]
+    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+        return None
 
 
 def expand(value: str) -> str:

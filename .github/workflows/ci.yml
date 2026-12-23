@@ -13,8 +13,8 @@ jobs:
         python: ["3.10", "3.14"]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - run: python tests/test_pyflow.py
@@ -28,11 +28,15 @@ jobs:
           pip install .
           mcpwarden scan src
   sdk:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [">=1.28,<2", ">=2,<3"]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - run: pip install mcp
+      - run: pip install "mcp${{ matrix.version }}"
       - run: python evaluation/sdk_interop.py

@@ -322,6 +322,12 @@ class Project:
                         seen.add(function)
                         yield function, last, call
             for node in ast.walk(module.tree):
+                # Server("name", on_call_tool=function), the low-level style of SDK 2.x
+                for keyword in node.keywords if isinstance(node, ast.Call) else ():
+                    function = by_name.get(dotted(keyword.value).rpartition(".")[2])
+                    if keyword.arg == "on_call_tool" and function and function not in seen:
+                        seen.add(function)
+                        yield function, "call_tool", None
                 # server.add_tool(function) and server.tool(...)(function)
                 if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Name)):
                     continue

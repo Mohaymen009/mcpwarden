@@ -54,16 +54,21 @@ mcpwarden pin config.json --launch      # writes mcpwarden.lock.json
 
 The guard:
 
-- hides and blocks every tool and prompt that is new or differs from the lock file in any field
-- blocks calls whose arguments contain an API key or private key
+- hides and blocks every tool and prompt that is new or differs from the lock file in any field,
+  and removes server instructions that were not reviewed
+- blocks calls and answers that contain an API key or private key
 - masks secrets in results, removes invisible text, and marks results that contain instructions
   (`--block-results` refuses them)
-- refuses sampling, which lets a server write prompts for your model, unless you allow it
+- refuses sampling, which lets a server write prompts for your model, unless you allow it. This
+  includes prompts that are hidden inside the result of a tool
 - writes a log in which each entry contains the hash of the one before it, so changes show up:
   `mcpwarden verify-log notes.log.jsonl`
 
 The log holds tool names and argument names, never argument values. Set `MCPWARDEN_LOG_KEY` to sign
 it. The server gets a reduced environment; hand on what it needs with `--pass-env NAME`.
+
+The scanner and the guard know both generations of the protocol: the versions that start with an
+`initialize` handshake, and 2026-07-28, which replaced it with `server/discover`.
 
 ## Example
 
@@ -99,19 +104,20 @@ Everything in this section except the scans of other projects can be repeated fr
 
 | Check | Command | Result |
 |---|---|---|
-| Tests | `python tests/test_*.py` (4 files) | 104 pass on Python 3.10, 3.12 and 3.14 (Windows) |
-| Quality of the tests | `python evaluation/mutation_check.py` | 55 of 55 deliberate faults caught |
-| Official SDK client and server | `python evaluation/sdk_interop.py` | works through the guard; an unreviewed tool is blocked |
+| Tests | `python tests/test_*.py` (4 files) | 114 pass on Python 3.10 and 3.14 (Windows and Ubuntu) and 3.12 (Windows) |
+| Quality of the tests | `python evaluation/mutation_check.py` | 73 of 73 deliberate faults caught |
+| Official SDK client and server | `python evaluation/sdk_interop.py` | works through the guard with SDK 1.x and 2.x; an unreviewed tool is blocked. A prompt hidden in a result reaches the model without the guard, not with it |
 | Delay per call | `python evaluation/guard_overhead.py` | about 0.15 ms for a short result, 11 ms for 50,000 characters |
 | Detection | `python evaluation/evaluate.py` | below |
 
-The first run of the 55 faults missed 9. Tests were added for those, so the 55 show that the tests
-notice these faults, not that they would notice any fault.
+The [GitHub Actions workflow](.github/workflows/ci.yml) runs all of these except the delay. When the
+check with deliberate faults was new, it had 55 of them and the tests missed 9. Tests were added for
+those, so the result shows that the tests notice these faults, not that they would notice any fault.
 
 ### Detection
 
 Version 0.1 only read descriptions and missed all ten attacks that were reworded to avoid its rules.
-Version 0.2 also compares them with the code:
+Since version 0.2 it also compares them with the code:
 
 | Samples | Descriptions only | Compared with the code |
 |---|---|---|
@@ -146,12 +152,14 @@ None of these is reported as a vulnerability. Four projects are too few for a fa
 - The guard is not a sandbox. A hostile server can still act on its own; the guard only controls what
   passes between it and the client.
 - The guard works with local (stdio) servers. Remote servers can be scanned but not guarded.
+- Questions that a server asks the user (elicitation) are logged and passed on. The guard does not
+  judge their text.
 - JavaScript values stored in `this.x` are not followed between methods. Files over 2 MB are skipped
   and reported as unchecked.
 - Results of calls with untrusted arguments count as untrusted, which causes some false alarms.
-- The GitHub Actions workflow has not run yet, and the tests have only run on Windows.
 
-See [THREAT_MODEL.md](THREAT_MODEL.md) for what is and is not covered, and why.
+See [THREAT_MODEL.md](THREAT_MODEL.md) for what is and is not covered, and why, and
+[CHANGELOG.md](CHANGELOG.md) for what went wrong on the way.
 
 ## License
 

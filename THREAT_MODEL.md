@@ -14,6 +14,7 @@ context.
 | Author whose code does more than it says | Send data out behind a harmless description | CAP001 to CAP004 |
 | Author who turns malicious after review | Change an approved tool | MCP009, MCP010, CFG002, guard |
 | Someone who controls the tool's input, for example through a web page the model reads | Reach a shell, file or internal host through an honest but careless server | SRC001 to SRC005, SRC007, SRC009 |
+| Server that wants to use the user's model | Send it a prompt, as a request or hidden in a result | guard (sampling is refused) |
 | Someone who writes text that a tool returns | Give the model instructions, or combine tools to leak data | guard (known wording only), FLOW001 |
 | Someone on the network | Read or change traffic | CFG004, SRC008 |
 | Someone who can read the configuration | Steal credentials | CFG001, SRC006 |
@@ -34,6 +35,10 @@ context.
 5. **Server to client, through the guard.** Every message is parsed, checked and written again. The
    client therefore receives what was checked, even if its JSON parser treats duplicate keys
    differently. Answers must match a request that the client made, and count once.
+   Results are checked by default: only the few kinds with a known structure are treated differently,
+   so a new way to deliver a result does not become a way around the guard.
+6. **Time.** The guard tells the client not to keep lists of tools (`ttlMs` is set to 0). Otherwise a
+   list from yesterday could hide that a tool changed today.
 
 ## The log
 

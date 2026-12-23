@@ -98,17 +98,19 @@ class Flow(unittest.TestCase):
                          [("SRC001", "src/tools/shell.ts", 7, ["go", "launch"])])
 
     def test_low_level_handler(self):
-        findings = project({"a.js": """
+        for method, expected in (("CallToolRequestSchema", [("SRC001", 6)]), ('"tools/call"', [("SRC001", 6)]),
+                                 ('"tools/list"', [])):
+            findings = project({"a.js": """
             const { exec } = require("child_process");
-            server.setRequestHandler(CallToolRequestSchema, async (request) => {
+            server.setRequestHandler(METHOD, async (request) => {
               const { name, arguments: args } = request.params;
               switch (name) {
                 case "ping": { exec("ping " + args.host); break; }
                 default: throw new Error("unknown");
               }
             });
-            """}).scan()
-        self.assertEqual([(f.rule_id, f.line) for f in findings], [("SRC001", 6)])
+            """.replace("METHOD", method)}).scan()
+            self.assertEqual([(f.rule_id, f.line) for f in findings], expected, method)
 
     def test_schema_types_limit_the_input(self):
         run = "exec(`x ${x}`);"

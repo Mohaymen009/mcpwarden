@@ -188,8 +188,13 @@ class LiveAndPinning(unittest.TestCase):
             server = config_rules.load(self.config(tools, mode))[0]
             self.assertEqual([t.name for t in client.read_server(server)], ["one", "two", "three"], mode)
 
+    def test_servers_of_both_protocols(self):
+        for mode, kinds in (("modern", ["instructions", "tool"]), ("fragile", ["tool"])):
+            server = config_rules.load(self.config([{"name": "one"}], mode))[0]
+            self.assertEqual([t.kind for t in client.read_server(server)], kinds, mode)
+
     def test_silent_and_crashing_servers_fail_cleanly(self):
-        for mode, message in (("silent", "no answer"), ("exit", "exited|closed")):
+        for mode, message in (("silent", "no answer"), ("exit", "exited|closed"), ("future", "discover.*-32022")):
             server = config_rules.load(self.config([], mode))[0]
             with self.assertRaisesRegex(client.ClientError, message):
                 client.read_server(server, timeout=1.5)
