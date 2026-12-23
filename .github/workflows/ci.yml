@@ -1,0 +1,38 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.14"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python tests/test_pyflow.py
+      - run: python tests/test_jsflow.py
+      - run: python tests/test_mcpwarden.py
+      - run: python tests/test_guard.py
+      - run: python evaluation/mutation_check.py
+      - run: python evaluation/evaluate.py
+      - name: Install and scan its own source
+        run: |
+          pip install .
+          mcpwarden scan src
+  sdk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install mcp
+      - run: python evaluation/sdk_interop.py
